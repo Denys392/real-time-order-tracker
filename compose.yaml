@@ -1,0 +1,38 @@
+name: order-tracker
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: order-tracker-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: app_user
+      POSTGRES_PASSWORD: app_password
+      POSTGRES_DB: order_tracker_dev
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - order_tracker_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app_user -d order_tracker_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: order-tracker-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - order_tracker_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  order_tracker_pgdata:
+  order_tracker_redisdata:
