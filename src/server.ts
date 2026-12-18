@@ -1,35 +1,50 @@
-import express from 'express';
-import { Redis } from 'ioredis';
-import pg from 'pg';
-import { z } from 'zod';
+import { createServer } from 'node:http';
+import { createApp } from './app.js';
+import { createPool } from './config/database.js';
+import { getEnvironment } from './config/environment.js';
+import { createLogger } from './config/logger.js';
+import { createRedis } from './config/redis.js';
+import { createSocketServer } from './config/socket.js';
 
-const env = z
-  .object({
-    PORT: z.coerce.number().default(3000),
-    DATABASE_URL: z.string().min(1),
-    REDIS_URL: z.string().min(1),
-  })
-  .parse(process.env);
+const env = getEnvironment();
+const logger = createLogger(env);
+const pool = createPool(env, logger);
+const redis = createRedis(env, logger);
 
-const pool = new pg.Pool({ connectionString: env.DATABASE_URL });
-const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: 1 });
-redis.on('error', (err) => console.error('Redis:', err.message));
-
-const app = express();
-app.use(express.json());
-
-app.get('/health', (_req, res) => {
-  res.json({ status: 'ok' });
+const app = createApp({
+  logger,
+  readinessChecks: {
+    database: async () => {
+      await pool.query('SELECT 1');
+    },
+    redis: async () => {
+      if (redis.status !== 'ready') throw new Error('Redis no conectado');
+      await redis.ping();
+    },
+  },
 });
 
-app.get('/ready', async (_req, res) => {
+const server = createServer(app);
+const sockets = createSocketServer(server, redis, logger);
+
+server.listen(env.PORT, () => logger.info({ port: env.PORT }, 'Servidor HTTP iniciado'));
+
+let shuttingDown = false;
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info({ signal }, 'Apagado ordenado');
+  const force = setTimeout(() => process.exit(1), 10_000);
+  force.unref();
   try {
-    await pool.query('SELECT 1');
-    await redis.ping();
-    res.json({ status: 'ready', database: 'ok', redis: 'ok' });
+    await sockets.close();
+    await pool.end();
+    redis.disconnect();
+    process.exit(0);
   } catch (err) {
-    res.status(503).json({ status: 'unavailable', error: (err as Error).message });
+    logger.error({ err }, 'Error durante el apagado');
+    process.exit(1);
   }
-});
-
-app.listen(env.PORT, () => console.log(`API en http://localhost:${env.PORT}`));
+}
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
